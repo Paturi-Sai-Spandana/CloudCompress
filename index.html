@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloudCompress</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px 16px;
+         font-family: "Segoe UI", system-ui, sans-serif; color: #12263a;
+         background: linear-gradient(160deg, #0f3d6e, #1d6fa5 55%, #2aa89a); }
+  main { width: 100%; max-width: 440px; background: #fff; border-radius: 18px; padding: 32px; box-shadow: 0 20px 50px #0004; }
+  h1 { margin: 0; font-size: 2rem; }
+  .sub { margin: 6px 0 22px; color: #546a80; }
+  label.title { display: block; font-weight: 600; margin-bottom: 6px; }
+  input[type=email], input[type=number] { width: 100%; padding: 12px; border: 1px solid #b9c9d9; border-radius: 10px; font: inherit; margin-bottom: 18px; }
+  #drop { display: block; border: 2px dashed #7ba6c9; border-radius: 14px; padding: 24px; text-align: center; cursor: pointer; background: #f4f9fd; }
+  #drop.over, #drop:hover, #drop:focus-within { background: #e3f4f1; border-color: #1f8f82; }
+  #file { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  #preview { display: none; max-width: 100%; max-height: 170px; margin: 0 auto 10px; border-radius: 8px; }
+  #info { color: #546a80; font-size: .9rem; overflow-wrap: anywhere; }
+  button { width: 100%; margin-top: 20px; padding: 14px; border: 0; border-radius: 10px; font: inherit; font-weight: 600; color: #fff; background: #0f5e9c; cursor: pointer; }
+  button:hover { background: #0b4a7d; }
+  button:disabled { opacity: .6; cursor: wait; }
+  #status { min-height: 1.4em; text-align: center; margin: 16px 0 0; font-weight: 600; }
+  #status.ok { color: #13795b; }
+  #status.bad { color: #b3261e; }
+</style>
+</head>
+<body>
+<main>
+  <h1>CloudCompress</h1>
+  <p class="sub">Make your JPG and PNG images smaller.</p>
+
+  <label class="title" for="email">Your email</label>
+  <input id="email" type="email" placeholder="you@example.com">
+
+  <label id="drop">
+    <img id="preview" alt="Preview of the selected image">
+    <strong>Drag an image here or click to choose</strong><br>
+    <span id="info">JPG or PNG, up to 5 MB</span>
+    <input id="file" type="file" accept="image/jpeg,image/png">
+  </label>
+
+  <label class="title" for="target" style="margin-top:18px">Target size in KB</label>
+  <input id="target" type="number" min="10" max="5000" placeholder="Example: 200" style="margin-bottom:0">
+
+  <button id="btn">Upload image</button>
+  <p id="status" role="status"></p>
+</main>
+
+<script>
+const API_URL = "https://cfavva42ge.execute-api.ap-south-1.amazonaws.com";
+const $ = id => document.getElementById(id);
+let chosen = null;
+
+function say(text, type = "") { $("status").textContent = text; $("status").className = type; }
+
+function pick(file) {
+  chosen = null;
+  $("preview").style.display = "none";
+  $("info").textContent = "JPG or PNG, up to 5 MB";
+  if (!file) return;
+  if (!["image/jpeg", "image/png"].includes(file.type)) return say("Only JPG or PNG is allowed.", "bad");
+  if (file.size > 5 * 1024 * 1024) return say("Choose an image smaller than 5 MB.", "bad");
+  chosen = file;
+  $("preview").src = URL.createObjectURL(file);
+  $("preview").style.display = "block";
+  $("info").textContent = file.name + " (" + (file.size / 1024).toFixed(0) + " KB)";
+  say("");
+}
+
+$("file").onchange = e => pick(e.target.files[0]);
+$("drop").ondragover = e => { e.preventDefault(); $("drop").classList.add("over"); };
+$("drop").ondragleave = () => $("drop").classList.remove("over");
+$("drop").ondrop = e => { e.preventDefault(); $("drop").classList.remove("over"); pick(e.dataTransfer.files[0]); };
+
+$("btn").onclick = async () => {
+  const email = $("email").value.trim();
+  if (!email.includes("@")) return say("Enter a valid email.", "bad");
+  if (!chosen) return say("Choose an image.", "bad");
+  const targetKB = Number($("target").value);
+  if (!Number.isInteger(targetKB) || targetKB < 10 || targetKB > 5000) return say("Enter a target from 10 to 5000 KB.", "bad");
+  const file = chosen;
+  $("btn").disabled = true;
+  try {
+    say("Getting upload link...");
+    const res = await fetch(API_URL + "/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName: file.name, contentType: file.type, email, targetKB })
+    });
+    if (!res.ok) throw new Error("API error " + res.status);
+    const { uploadUrl } = await res.json();
+
+    say("Uploading...");
+    const headers = { "Content-Type": file.type };
+    const signed = new URL(uploadUrl).searchParams.get("X-Amz-SignedHeaders") || "";
+    if (signed.includes("x-amz-meta-email")) headers["x-amz-meta-email"] = email;
+    if (signed.includes("x-amz-meta-targetkb")) headers["x-amz-meta-targetkb"] = String(targetKB);
+
+    const put = await fetch(uploadUrl, { method: "PUT", headers, body: file });
+    if (!put.ok) throw new Error("S3 upload error " + put.status);
+    say("Upload complete. Compression has started.", "ok");
+  } catch (err) {
+    say("Upload failed: " + err.message, "bad");
+  } finally {
+    $("btn").disabled = false;
+  }
+};
+</script>
+</body>
+</html>
